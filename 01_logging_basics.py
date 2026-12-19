@@ -1,19 +1,16 @@
-import logging
+def process_data(data):
+    try:
+        number = int(data)
+        result = 100 / number
+        logging.info(f"Processing successful: {result}")
 
-logging.basicConfig(
-    filename="app.log",
-    level=logging.DEBUG,
-    format="%(asctime)s - %(levelname)s - %(message)s"
-)
+    except ValueError:
+        logging.exception("Invalid data: Expected a number")
 
-def login(username):
-    logging.info(f"Login attempt for user: {username}")
+    except ZeroDivisionError:
+        logging.exception("Processing failed: Division by zero")
 
-    if username == "admin":
-        logging.info("Admin login successful")
-    else:
-        logging.warning(f"Invalid login attempt: {username}")
 
-login("admin")
-login("john")
-login("sravan")
+process_data("10")
+process_data("hello")
+process_data("0")
