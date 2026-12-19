@@ -2,7 +2,7 @@
 import logging
 import os
 import time
-from collections import defaultdict
+from collections import defaultdict, deque
 from logging.handlers import RotatingFileHandler
 
 from fastapi import FastAPI, HTTPException, Request
@@ -48,8 +48,9 @@ DEMO_USERNAME = os.getenv("DEMO_USERNAME", "admin")
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "admin123")
 
 FAILED_LOGIN_THRESHOLD = 3
+FAILED_LOGIN_WINDOW = 300  # 5 minutes
 
-failed_attempts = defaultdict(int)
+failed_login_times = defaultdict(deque)
 
 
 class LoginRequest(BaseModel):
@@ -134,6 +135,7 @@ def login(credentials: LoginRequest, request: Request):
         else "unknown"
     )
 
+    # Successful login
     if (
         username == DEMO_USERNAME
         and credentials.password == DEMO_PASSWORD
@@ -144,7 +146,8 @@ def login(credentials: LoginRequest, request: Request):
             client_ip
         )
 
-        failed_attempts[username] = 0
+        # Reset failed attempts after successful login
+        failed_login_times[username].clear()
 
         return {
             "message": "Login successful",
@@ -152,23 +155,38 @@ def login(credentials: LoginRequest, request: Request):
             "ip": client_ip
         }
 
-    failed_attempts[username] += 1
-    attempts = failed_attempts[username]
+    # Failed login tracking
+    current_time = time.time()
+
+    attempts = failed_login_times[username]
+
+    # Remove attempts older than five minutes
+    while (
+        attempts
+        and current_time - attempts[0] > FAILED_LOGIN_WINDOW
+    ):
+        attempts.popleft()
+
+    # Record current failed attempt
+    attempts.append(current_time)
+
+    total_attempts = len(attempts)
 
     logger.warning(
-        "Failed login attempt %s | username=%r | IP=%s",
-        attempts,
+        "Failed login | username=%r | IP=%s | Attempts in 5 minutes=%s",
         username,
-        client_ip
+        client_ip,
+        total_attempts
     )
 
-    if attempts >= FAILED_LOGIN_THRESHOLD:
+    # Generate security alert
+    if total_attempts >= FAILED_LOGIN_THRESHOLD:
         logger.critical(
-            "SECURITY ALERT: Repeated failed login attempts "
-            "| username=%r | IP=%s | Total attempts=%s",
+            "SECURITY ALERT: Multiple failed logins within 5 minutes "
+            "| username=%r | IP=%s | Attempts=%s",
             username,
             client_ip,
-            attempts
+            total_attempts
         )
 
     raise HTTPException(
