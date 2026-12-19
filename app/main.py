@@ -1,12 +1,58 @@
 
+import json
 import logging
 import os
 import time
 from collections import defaultdict, deque
+from datetime import datetime, timezone
 from logging.handlers import RotatingFileHandler
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
+
+
+# --------------------------------------------------
+# STRUCTURED JSON LOG FORMATTER
+# --------------------------------------------------
+
+class JSONFormatter(logging.Formatter):
+
+    def format(self, record):
+
+        log_data = {
+            "timestamp": datetime.fromtimestamp(
+                record.created,
+                tz=timezone.utc
+            ).isoformat(),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage()
+        }
+
+        # Include additional structured fields
+        extra_fields = [
+            "event",
+            "username",
+            "ip",
+            "method",
+            "path",
+            "status_code",
+            "duration",
+            "attempts",
+            "retry_after_seconds",
+            "block_duration"
+        ]
+
+        for field in extra_fields:
+            if hasattr(record, field):
+                log_data[field] = getattr(record, field)
+
+        if record.exc_info:
+            log_data["exception"] = self.formatException(
+                record.exc_info
+            )
+
+        return json.dumps(log_data)
 
 
 # --------------------------------------------------
@@ -18,18 +64,14 @@ logger.setLevel(logging.INFO)
 logger.propagate = False
 
 if not logger.handlers:
+
     handler = RotatingFileHandler(
         "api.log",
         maxBytes=1024 * 1024,
         backupCount=3
     )
 
-    handler.setFormatter(
-        logging.Formatter(
-            "%(asctime)s - %(levelname)s - %(message)s"
-        )
-    )
-
+    handler.setFormatter(JSONFormatter())
     logger.addHandler(handler)
 
 
@@ -47,16 +89,16 @@ app = FastAPI(title="Log Monitoring API")
 DEMO_USERNAME = os.getenv("DEMO_USERNAME", "admin")
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "admin123")
 
-# Username-based failed-login monitoring
+# Username-based failed-login detection
 FAILED_LOGIN_THRESHOLD = 3
-FAILED_LOGIN_WINDOW = 300  # 5 minutes
+FAILED_LOGIN_WINDOW = 300
 
 failed_login_times = defaultdict(deque)
 
 # IP-based rate limiting
 IP_LOGIN_THRESHOLD = 5
-IP_LOGIN_WINDOW = 300       # 5 minutes
-IP_BLOCK_DURATION = 300     # 5 minutes
+IP_LOGIN_WINDOW = 300
+IP_BLOCK_DURATION = 300
 
 ip_failed_login_times = defaultdict(deque)
 blocked_ips = {}
@@ -73,35 +115,49 @@ class LoginRequest(BaseModel):
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
+
     start_time = time.time()
 
     logger.info(
-        "Incoming request: %s %s",
-        request.method,
-        request.url.path
+        "Incoming request",
+        extra={
+            "event": "request_received",
+            "method": request.method,
+            "path": request.url.path
+        }
     )
 
     try:
+
         response = await call_next(request)
 
         duration = time.time() - start_time
 
         logger.info(
-            "Response: %s | Duration: %.4f seconds",
-            response.status_code,
-            duration
+            "Request completed",
+            extra={
+                "event": "request_completed",
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "duration": round(duration, 4)
+            }
         )
 
         return response
 
     except Exception:
+
         duration = time.time() - start_time
 
         logger.exception(
-            "Unhandled exception: %s %s | Duration: %.4f seconds",
-            request.method,
-            request.url.path,
-            duration
+            "Unhandled request exception",
+            extra={
+                "event": "request_exception",
+                "method": request.method,
+                "path": request.url.path,
+                "duration": round(duration, 4)
+            }
         )
 
         raise
@@ -113,6 +169,7 @@ async def log_requests(request: Request, call_next):
 
 @app.get("/")
 def home():
+
     return {
         "message": "Log Monitoring API is running"
     }
@@ -124,6 +181,7 @@ def home():
 
 @app.get("/health")
 def health_check():
+
     return {
         "status": "healthy"
     }
@@ -161,9 +219,12 @@ def login(credentials: LoginRequest, request: Request):
             ) + 1
 
             logger.warning(
-                "Blocked login request | IP=%s | Remaining=%s seconds",
-                client_ip,
-                remaining_seconds
+                "Blocked login request",
+                extra={
+                    "event": "login_blocked",
+                    "ip": client_ip,
+                    "retry_after_seconds": remaining_seconds
+                }
             )
 
             raise HTTPException(
@@ -174,14 +235,16 @@ def login(credentials: LoginRequest, request: Request):
                 }
             )
 
-        # Block duration has expired
+        # Block duration expired
         del blocked_ips[client_ip]
-
         ip_failed_login_times[client_ip].clear()
 
         logger.info(
-            "IP login block expired | IP=%s",
-            client_ip
+            "IP login block expired",
+            extra={
+                "event": "ip_block_expired",
+                "ip": client_ip
+            }
         )
 
     # ----------------------------------------------
@@ -194,9 +257,12 @@ def login(credentials: LoginRequest, request: Request):
     ):
 
         logger.info(
-            "Successful login | username=%r | IP=%s",
-            username,
-            client_ip
+            "Successful login",
+            extra={
+                "event": "login_success",
+                "username": username,
+                "ip": client_ip
+            }
         )
 
         failed_login_times[username].clear()
@@ -225,21 +291,25 @@ def login(credentials: LoginRequest, request: Request):
     total_username_attempts = len(username_attempts)
 
     logger.warning(
-        "Failed login | username=%r | IP=%s | "
-        "Attempts in 5 minutes=%s",
-        username,
-        client_ip,
-        total_username_attempts
+        "Failed login attempt",
+        extra={
+            "event": "login_failed",
+            "username": username,
+            "ip": client_ip,
+            "attempts": total_username_attempts
+        }
     )
 
     if total_username_attempts >= FAILED_LOGIN_THRESHOLD:
 
         logger.critical(
-            "SECURITY ALERT: Multiple failed logins within 5 minutes "
-            "| username=%r | IP=%s | Attempts=%s",
-            username,
-            client_ip,
-            total_username_attempts
+            "Multiple failed logins within 5 minutes",
+            extra={
+                "event": "repeated_login_alert",
+                "username": username,
+                "ip": client_ip,
+                "attempts": total_username_attempts
+            }
         )
 
     # ----------------------------------------------
@@ -259,9 +329,12 @@ def login(credentials: LoginRequest, request: Request):
     total_ip_attempts = len(ip_attempts)
 
     logger.warning(
-        "IP login failure count | IP=%s | Attempts in 5 minutes=%s",
-        client_ip,
-        total_ip_attempts
+        "IP login failure count",
+        extra={
+            "event": "ip_login_failure_count",
+            "ip": client_ip,
+            "attempts": total_ip_attempts
+        }
     )
 
     # ----------------------------------------------
@@ -275,10 +348,13 @@ def login(credentials: LoginRequest, request: Request):
         )
 
         logger.critical(
-            "SECURITY ALERT: IP TEMPORARILY BLOCKED "
-            "| IP=%s | Failed attempts=%s | Block duration=300 seconds",
-            client_ip,
-            total_ip_attempts
+            "IP temporarily blocked",
+            extra={
+                "event": "ip_temporarily_blocked",
+                "ip": client_ip,
+                "attempts": total_ip_attempts,
+                "block_duration": IP_BLOCK_DURATION
+            }
         )
 
     raise HTTPException(
