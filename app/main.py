@@ -41,16 +41,25 @@ app = FastAPI(title="Log Monitoring API")
 
 
 # --------------------------------------------------
-# DEMO LOGIN CONFIGURATION
+# LOGIN SECURITY CONFIGURATION
 # --------------------------------------------------
 
 DEMO_USERNAME = os.getenv("DEMO_USERNAME", "admin")
 DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "admin123")
 
+# Username-based failed-login monitoring
 FAILED_LOGIN_THRESHOLD = 3
 FAILED_LOGIN_WINDOW = 300  # 5 minutes
 
 failed_login_times = defaultdict(deque)
+
+# IP-based rate limiting
+IP_LOGIN_THRESHOLD = 5
+IP_LOGIN_WINDOW = 300       # 5 minutes
+IP_BLOCK_DURATION = 300     # 5 minutes
+
+ip_failed_login_times = defaultdict(deque)
+blocked_ips = {}
 
 
 class LoginRequest(BaseModel):
@@ -121,7 +130,7 @@ def health_check():
 
 
 # --------------------------------------------------
-# AUTHENTICATION EVENT LOGGING
+# AUTHENTICATION AND RATE LIMITING
 # --------------------------------------------------
 
 @app.post("/login")
@@ -135,18 +144,61 @@ def login(credentials: LoginRequest, request: Request):
         else "unknown"
     )
 
-    # Successful login
+    current_time = time.time()
+
+    # ----------------------------------------------
+    # CHECK WHETHER IP IS BLOCKED
+    # ----------------------------------------------
+
+    blocked_until = blocked_ips.get(client_ip)
+
+    if blocked_until is not None:
+
+        if current_time < blocked_until:
+
+            remaining_seconds = int(
+                blocked_until - current_time
+            ) + 1
+
+            logger.warning(
+                "Blocked login request | IP=%s | Remaining=%s seconds",
+                client_ip,
+                remaining_seconds
+            )
+
+            raise HTTPException(
+                status_code=429,
+                detail={
+                    "message": "Too many failed login attempts",
+                    "retry_after_seconds": remaining_seconds
+                }
+            )
+
+        # Block duration has expired
+        del blocked_ips[client_ip]
+
+        ip_failed_login_times[client_ip].clear()
+
+        logger.info(
+            "IP login block expired | IP=%s",
+            client_ip
+        )
+
+    # ----------------------------------------------
+    # SUCCESSFUL LOGIN
+    # ----------------------------------------------
+
     if (
         username == DEMO_USERNAME
         and credentials.password == DEMO_PASSWORD
     ):
+
         logger.info(
             "Successful login | username=%r | IP=%s",
             username,
             client_ip
         )
 
-        # Reset failed attempts after successful login
         failed_login_times[username].clear()
 
         return {
@@ -155,38 +207,78 @@ def login(credentials: LoginRequest, request: Request):
             "ip": client_ip
         }
 
-    # Failed login tracking
-    current_time = time.time()
+    # ----------------------------------------------
+    # USERNAME-BASED FAILED LOGIN DETECTION
+    # ----------------------------------------------
 
-    attempts = failed_login_times[username]
+    username_attempts = failed_login_times[username]
 
-    # Remove attempts older than five minutes
     while (
-        attempts
-        and current_time - attempts[0] > FAILED_LOGIN_WINDOW
+        username_attempts
+        and current_time - username_attempts[0]
+        > FAILED_LOGIN_WINDOW
     ):
-        attempts.popleft()
+        username_attempts.popleft()
 
-    # Record current failed attempt
-    attempts.append(current_time)
+    username_attempts.append(current_time)
 
-    total_attempts = len(attempts)
+    total_username_attempts = len(username_attempts)
 
     logger.warning(
-        "Failed login | username=%r | IP=%s | Attempts in 5 minutes=%s",
+        "Failed login | username=%r | IP=%s | "
+        "Attempts in 5 minutes=%s",
         username,
         client_ip,
-        total_attempts
+        total_username_attempts
     )
 
-    # Generate security alert
-    if total_attempts >= FAILED_LOGIN_THRESHOLD:
+    if total_username_attempts >= FAILED_LOGIN_THRESHOLD:
+
         logger.critical(
             "SECURITY ALERT: Multiple failed logins within 5 minutes "
             "| username=%r | IP=%s | Attempts=%s",
             username,
             client_ip,
-            total_attempts
+            total_username_attempts
+        )
+
+    # ----------------------------------------------
+    # IP-BASED FAILED LOGIN TRACKING
+    # ----------------------------------------------
+
+    ip_attempts = ip_failed_login_times[client_ip]
+
+    while (
+        ip_attempts
+        and current_time - ip_attempts[0] > IP_LOGIN_WINDOW
+    ):
+        ip_attempts.popleft()
+
+    ip_attempts.append(current_time)
+
+    total_ip_attempts = len(ip_attempts)
+
+    logger.warning(
+        "IP login failure count | IP=%s | Attempts in 5 minutes=%s",
+        client_ip,
+        total_ip_attempts
+    )
+
+    # ----------------------------------------------
+    # AUTOMATIC IP BLOCKING
+    # ----------------------------------------------
+
+    if total_ip_attempts >= IP_LOGIN_THRESHOLD:
+
+        blocked_ips[client_ip] = (
+            current_time + IP_BLOCK_DURATION
+        )
+
+        logger.critical(
+            "SECURITY ALERT: IP TEMPORARILY BLOCKED "
+            "| IP=%s | Failed attempts=%s | Block duration=300 seconds",
+            client_ip,
+            total_ip_attempts
         )
 
     raise HTTPException(
