@@ -6,3 +6,5 @@ app.log
 application.log*
 
 api.log
+
+api.log*
