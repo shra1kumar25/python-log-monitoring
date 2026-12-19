@@ -3,11 +3,11 @@ import logging
 import os
 import time
 from collections import defaultdict
-
 from logging.handlers import RotatingFileHandler
 
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel
+
 
 # --------------------------------------------------
 # LOGGING CONFIGURATION
@@ -124,41 +124,50 @@ def health_check():
 # --------------------------------------------------
 
 @app.post("/login")
-def login(credentials: LoginRequest):
+def login(credentials: LoginRequest, request: Request):
 
     username = credentials.username
+
+    client_ip = (
+        request.client.host
+        if request.client
+        else "unknown"
+    )
 
     if (
         username == DEMO_USERNAME
         and credentials.password == DEMO_PASSWORD
     ):
         logger.info(
-            "Successful login for username=%r",
-            username
+            "Successful login | username=%r | IP=%s",
+            username,
+            client_ip
         )
 
         failed_attempts[username] = 0
 
         return {
             "message": "Login successful",
-            "username": username
+            "username": username,
+            "ip": client_ip
         }
 
     failed_attempts[username] += 1
-
     attempts = failed_attempts[username]
 
     logger.warning(
-        "Failed login attempt %s for username=%r",
+        "Failed login attempt %s | username=%r | IP=%s",
         attempts,
-        username
+        username,
+        client_ip
     )
 
     if attempts >= FAILED_LOGIN_THRESHOLD:
         logger.critical(
             "SECURITY ALERT: Repeated failed login attempts "
-            "for username=%r | Total attempts: %s",
+            "| username=%r | IP=%s | Total attempts=%s",
             username,
+            client_ip,
             attempts
         )
 
