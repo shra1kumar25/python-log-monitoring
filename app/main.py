@@ -1,11 +1,18 @@
 
 import logging
+import os
 import time
+from collections import defaultdict
+
 from logging.handlers import RotatingFileHandler
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
+from pydantic import BaseModel
 
-# Configure rotating API logs
+# --------------------------------------------------
+# LOGGING CONFIGURATION
+# --------------------------------------------------
+
 logger = logging.getLogger("api")
 logger.setLevel(logging.INFO)
 logger.propagate = False
@@ -25,15 +32,43 @@ if not logger.handlers:
 
     logger.addHandler(handler)
 
+
+# --------------------------------------------------
+# FASTAPI APPLICATION
+# --------------------------------------------------
+
 app = FastAPI(title="Log Monitoring API")
 
+
+# --------------------------------------------------
+# DEMO LOGIN CONFIGURATION
+# --------------------------------------------------
+
+DEMO_USERNAME = os.getenv("DEMO_USERNAME", "admin")
+DEMO_PASSWORD = os.getenv("DEMO_PASSWORD", "admin123")
+
+FAILED_LOGIN_THRESHOLD = 3
+
+failed_attempts = defaultdict(int)
+
+
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+# --------------------------------------------------
+# REQUEST LOGGING MIDDLEWARE
+# --------------------------------------------------
 
 @app.middleware("http")
 async def log_requests(request: Request, call_next):
     start_time = time.time()
 
     logger.info(
-        f"Incoming request: {request.method} {request.url.path}"
+        "Incoming request: %s %s",
+        request.method,
+        request.url.path
     )
 
     try:
@@ -42,8 +77,9 @@ async def log_requests(request: Request, call_next):
         duration = time.time() - start_time
 
         logger.info(
-            f"Response: {response.status_code} | "
-            f"Duration: {duration:.4f} seconds"
+            "Response: %s | Duration: %.4f seconds",
+            response.status_code,
+            duration
         )
 
         return response
@@ -52,20 +88,81 @@ async def log_requests(request: Request, call_next):
         duration = time.time() - start_time
 
         logger.exception(
-            f"Unhandled exception: {request.method} "
-            f"{request.url.path} | "
-            f"Duration: {duration:.4f} seconds"
+            "Unhandled exception: %s %s | Duration: %.4f seconds",
+            request.method,
+            request.url.path,
+            duration
         )
 
         raise
 
 
+# --------------------------------------------------
+# HOME ENDPOINT
+# --------------------------------------------------
+
 @app.get("/")
 def home():
-    return {"message": "Log Monitoring API is running"}
+    return {
+        "message": "Log Monitoring API is running"
+    }
 
+
+# --------------------------------------------------
+# HEALTH CHECK
+# --------------------------------------------------
 
 @app.get("/health")
 def health_check():
-    return {"status": "healthy"}
+    return {
+        "status": "healthy"
+    }
 
+
+# --------------------------------------------------
+# AUTHENTICATION EVENT LOGGING
+# --------------------------------------------------
+
+@app.post("/login")
+def login(credentials: LoginRequest):
+
+    username = credentials.username
+
+    if (
+        username == DEMO_USERNAME
+        and credentials.password == DEMO_PASSWORD
+    ):
+        logger.info(
+            "Successful login for username=%r",
+            username
+        )
+
+        failed_attempts[username] = 0
+
+        return {
+            "message": "Login successful",
+            "username": username
+        }
+
+    failed_attempts[username] += 1
+
+    attempts = failed_attempts[username]
+
+    logger.warning(
+        "Failed login attempt %s for username=%r",
+        attempts,
+        username
+    )
+
+    if attempts >= FAILED_LOGIN_THRESHOLD:
+        logger.critical(
+            "SECURITY ALERT: Repeated failed login attempts "
+            "for username=%r | Total attempts: %s",
+            username,
+            attempts
+        )
+
+    raise HTTPException(
+        status_code=401,
+        detail="Invalid username or password"
+    )
