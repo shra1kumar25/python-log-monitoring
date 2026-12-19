@@ -4,3 +4,5 @@ __pycache__/
 .env
 app.log
 application.log*
+
+api.log
